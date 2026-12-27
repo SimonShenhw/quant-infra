@@ -1,8 +1,8 @@
 # Quant Infra
 
-Production-grade, event-driven quantitative backtesting engine with deep learning signal generation. Built from scratch in Python + PyTorch.
+Event-driven quantitative backtesting engine with deep learning signal generation. Built from scratch in Python + PyTorch.
 
-生产级事件驱动量化回测引擎，集成深度学习信号生成。基于 Python + PyTorch 从零构建。
+事件驱动量化回测引擎，集成深度学习信号生成。基于 Python + PyTorch 从零构建。
 
 > **Status: stopped on 2026-09-20. The strategy failed in paper trading.**
 >

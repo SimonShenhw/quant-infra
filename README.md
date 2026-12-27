@@ -267,14 +267,25 @@ Root cause: `run_paper_daily.py` initialized the model with **random weights** a
 
 ```
 torch>=2.0.0
+numpy
 ccxt
-polars
+polars<2
 pyarrow
 websockets
 aiohttp
 pyyaml
 dacite
 fastavro
+```
+
+Create and activate a virtual environment, then install: / 先建好并激活虚拟环境，再安装：
+
+- macOS / Linux: `python3 -m venv .venv && source .venv/bin/activate`
+- Windows (PowerShell): `python -m venv .venv; .venv\Scripts\Activate.ps1`
+  - If PowerShell says that running scripts is disabled, run `Set-ExecutionPolicy -Scope Process RemoteSigned` first; it only affects that window. / 提示禁止运行脚本时，先运行这一句；只影响当前窗口。
+
+```bash
+pip install -r requirements.txt
 ```
 
 ### 1. Download Data | 下载数据
@@ -302,14 +313,16 @@ python run_v13_final.py
 
 ```bash
 # Run once per day (~1 min): fetch CLOSED bars (multi-exchange, all-20-or-die)
-# -> real funding -> inference -> banded basket update -> reconcile -> SQLite.
+# → real funding → inference → banded basket update → reconcile → SQLite.
 # Self-heals gaps: missed days are backfilled at the daily mark (signals
 # recomputed causally; basket positions stay frozen). Same-day reruns upsert.
 # 每日一次（约1分钟）：已收盘K线（跨所补抓，20币强制全齐）→ 真实funding →
 # 推理 → banding篮子更新 → 对账入库。断档自愈：缺失日自动补课（信号因果
 # 回算；篮子持仓冻结）。同日重跑 upsert 不重复记账。
-python run_paper_daily.py            # auto-selects v13 checkpoint / 自动选v13
-python run_paper_daily.py --dry-run  # test without writing / 测试不写库
+# Auto-selects the v13 checkpoint / 自动选v13
+python run_paper_daily.py
+# Test without writing / 测试不写库
+python run_paper_daily.py --dry-run
 
 # Live signal quality once data accumulates / 数据积累后查看 live rank IC:
 python tools/paper_live_ic.py

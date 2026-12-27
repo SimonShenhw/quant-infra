@@ -1,6 +1,7 @@
 torch>=2.0.0
+numpy
 ccxt
-polars
+polars<2
 pyarrow
 websockets
 aiohttp

@@ -4,6 +4,12 @@ Production-grade, event-driven quantitative backtesting engine with deep learnin
 
 生产级事件驱动量化回测引擎，集成深度学习信号生成。基于 Python + PyTorch 从零构建。
 
+> **Status: stopped on 2026-09-20. The strategy failed in paper trading.**
+>
+> The v13 backtest made +32.6% (Sharpe 0.81). Over 96 days of paper trading, from 2026-06-12 to 2026-09-15, it lost 16.2%, while an equal-weight buy-and-hold of the same 20 coins gained 30.3%. Beating that benchmark was one of the two pass criteria written down in July; v13 missed it and was stopped. The backtest results below are kept for the record. Full post-mortem, in Chinese: [FALSIFICATION_2026-09-19.md](FALSIFICATION_2026-09-19.md).
+>
+> **现状：2026-09-20 已停，策略没过模拟盘这一关。** v13 的回测赚 32.6%（夏普 0.81）。96 天的模拟盘（2026-06-12 到 2026-09-15）亏了 16.2%，同样 20 个币等权拿着不动涨了 30.3%。跑赢等权持有是七月写定的两条及格线之一，v13 没过，就停了。下面的回测结果留作记录。完整复盘见上面的链接。
+
 ---
 
 ## What This Is | 项目简介
@@ -12,9 +18,9 @@ A complete quantitative trading infrastructure covering the full pipeline: **dat
 
 完整的量化交易基础设施，覆盖全链路：**数据采集 → 因子工程 → 模型训练 → 信号生成 → 订单执行 → 组合管理 → 绩效分析**。以中央事件总线（EventBus）为核心架构，所有组件可插拔替换。
 
-The project was developed iteratively across 13 versions (v1–v13), each addressing critical flaws discovered in the previous version — from data leakage bugs to unrealistic execution assumptions to cross-validation methodology, including two self-discovered result-invalidating bugs documented below (paper trading on random weights; a ms→µs timestamp switch that silently corrupted bar aggregation). The current v13 trains on true 1h bars with a 24h horizon-aligned label, validates via 15-split CPCV (all 15 folds positive, OOS rank IC 0.064), and monetizes the weak signal with a banded top-K portfolio (Novy-Marx–Velikov buy/hold bands): **+32.6% / Sharpe 0.81** under the TWAP adverse-selection cost model, **+18.2% / Sharpe 0.53 conservative lower bound** under a flat 8bps/side cost cross-checked by an independent second engine. Deflated Sharpe Ratio (0.11) is disclosed: the edge is not yet statistically separable from multiple-testing luck — live paper trading is the arbiter.
+The project was developed iteratively across 13 versions (v1–v13), each addressing critical flaws discovered in the previous version — from data leakage bugs to unrealistic execution assumptions to cross-validation methodology, including two self-discovered result-invalidating bugs documented below (paper trading on random weights; a ms→µs timestamp switch that silently corrupted bar aggregation). The final version, v13, trained on true 1h bars with a 24h horizon-aligned label, validated via 15-split CPCV (all 15 folds positive, OOS rank IC 0.064), and traded the weak signal through a banded top-K portfolio (Novy-Marx–Velikov buy/hold bands). The backtest made +32.6% (Sharpe 0.81) under the TWAP adverse-selection cost model, and +18.2% (Sharpe 0.53) under a flat 8bps/side cost in an independent second engine. Its Deflated Sharpe Ratio was only 0.11, so the result could not be separated from multiple-testing luck. Paper trading was the deciding test, and v13 did not pass it.
 
-项目经历了 13 个大版本的迭代（v1–v13），每个版本都在解决上一版暴露出的致命缺陷——从数据泄露、不切实际的撮合假设到交叉验证方法论漏洞，包括两个自查发现、推翻全部已发布结果的 bug（模拟盘跑随机权重；Binance 时间戳 ms→µs 切换导致聚合静默损坏）。当前 v13 在真实 1h bar 上以 24h 持有期对齐标签训练，15 折 CPCV 全部为正（OOS rank IC 0.064），用双阈值 banded top-K 组合（Novy-Marx–Velikov buy/hold bands）将弱信号变现：TWAP 逆向选择成本模型下 **+32.6% / Sharpe 0.81**，独立第二引擎交叉验证的固定 8bps/边保守下界 **+18.2% / Sharpe 0.53**。同时如实披露 DSR=0.11：该收益尚不能与多重测试运气区分——模拟盘是最终裁判。
+项目经历了 13 个大版本的迭代（v1–v13），每个版本都在解决上一版暴露出的致命缺陷——从数据泄露、不切实际的撮合假设到交叉验证方法论漏洞，包括两个自查发现、推翻全部已发布结果的 bug（模拟盘跑随机权重；Binance 时间戳 ms→µs 切换导致聚合静默损坏）。最后一版 v13 在真实 1h bar 上以 24h 持有期对齐标签训练，15 折 CPCV 全部为正（OOS rank IC 0.064），用双阈值 banded top-K 组合（Novy-Marx–Velikov buy/hold bands）把较弱的信号变成持仓。回测在 TWAP 逆向选择成本模型下赚 32.6%（夏普 0.81），独立第二引擎按固定 8bps/边算是 18.2%（夏普 0.53）。DSR 只有 0.11，说明这个收益跟多试几次撞上的运气分不开。最后看模拟盘，v13 没过。
 
 ---
 
@@ -183,11 +189,12 @@ The project was developed iteratively across 13 versions (v1–v13), each addres
 
 ## Results | 回测结果
 
-### v13 (Current) — fixed true-1h data, 24h label, banded top-K portfolio | 当前版本
+### v13 Backtest (final version) — fixed true-1h data, 24h label, banded top-K portfolio | 最后一版的回测
 
 ```
-Source / 数据源:       Binance 5m klines (19 months) → TRUE 1h bars after the
-                       ms/µs timestamp fix / 时间戳修复后的真实1h bar
+Source / 数据源:       Binance 5m klines, 2024-09 to 2026-01, plus 30 days to
+                       2026-03-30 from the CCXT fallback feed → TRUE 1h bars
+                       after the ms/µs timestamp fix / 时间戳修复后的真实1h bar
 Assets / 资产:         20 crypto pairs, timestamp-intersection aligned / 20个交易对，时间戳对齐
 Bars / 样本:           13,153 hourly bars → 13,105 samples
 Factors / 因子:        19 (re-ranked by IC on TRUE 1h data; dropped macd + volume_zscore)
@@ -216,21 +223,40 @@ Cost-model sensitivity (independent second-engine cross-check):
 
 Honest statistics / 诚实统计:
   PSR (vs SR*=0)                  0.84
-  Deflated Sharpe Ratio (N=50)    0.11  <- NOT yet separable from
-                                          multiple-testing luck; paper
-                                          trading is the arbiter
+  Deflated Sharpe Ratio (N=50)    0.11  <- not separable from
+  Deflated Sharpe Ratio (N=77)    0.09     multiple-testing luck;
+                                          77 = every trial counted
 ```
+
+### v13 in Paper Trading: Failed | 模拟盘：没过
+
+| | Backtest 回测 | Paper trading 模拟盘 |
+|---|---|---|
+| Period 时段 | 2024-09 to 2026-03 | 2026-06-12 to 2026-09-15 (96 days) |
+| Return 收益 | +32.6% | -16.2% |
+| Sharpe 夏普 | 0.81 | -2.88 |
+| Rank IC | 0.064 | 0.020 (t = 0.75) |
+| Equal-weight buy-and-hold, same 20 coins 同样 20 个币等权持有 | not computed 没算过 | +30.3% |
+
+- **The backtest result was fragile.** Retrained without four late-listed coins (APT, ARB, OP, SUI) and the funding factor, the same pipeline lost 13.6% over the same period, and 64.3% from 2021-01 to 2026-03
+  回测的结果很脆：去掉四个上市晚的币（APT、ARB、OP、SUI）和资金费率因子重新训练，同一段时间亏 13.6%，从 2021 年 1 月到 2026 年 3 月亏 64.3%
+- **The backtest data has a gap.** Almost all of February 2026 is missing, so 27 days were treated as a single hour. Equity jumped 3.8% on that step; leaving it out, the compounded return is +27.8%. The backtest was never rerun with the month filled in
+  回测的数据有个缺口：2026 年 2 月几乎整月没有，27 天被当成了一根小时线。光这一根净值就涨了 3.8%，去掉它，按复利算是 27.8%。没有补齐数据重跑过
+- **16 of the 96 daily marks were backfilled** after missed runs. Positions stayed frozen on those days
+  96 天里有 16 天是漏跑之后补记的，那些天持仓不动，只记涨跌
+- **96 days is too short to prove there is no signal.** It only shows that v13 missed the bar set in July
+  96 天证明不了信号不存在，只说明 v13 没过七月写定的及格线
 
 ### Key Findings | 核心发现
 
-- **The signal is real but weak, and the money is in not trading**: identical predictions span -44.5% to +32.6% depending purely on portfolio construction. Buy/hold banding (Novy-Marx & Velikov, RFS 2016) cuts effective turnover while keeping signal exposure
-  信号真实但弱，钱省在"不交易"上：同一预测矩阵仅因组合构建不同就横跨 -44.5% 到 +32.6%。双阈值 banding 在保留信号暴露的同时大幅降低有效换手
+- **In the backtest the signal was weak, and the money was in not trading**: identical predictions span -44.5% to +32.6% depending purely on portfolio construction. Buy/hold banding (Novy-Marx & Velikov, RFS 2016) cuts effective turnover while keeping signal exposure
+  回测里信号很弱，钱省在"不交易"上：同一预测矩阵仅因组合构建不同就横跨 -44.5% 到 +32.6%。双阈值 banding 在保留信号暴露的同时大幅降低有效换手
 - **Label horizon must match the holding period**: v11/v12 trained on 1-bar labels but held for days — the predicted bar was never tradable. v13's 24h label aligns training, backtest, and paper trading into the SAME strategy
   标签必须对齐持有期：v11/v12 用 1-bar 标签却持仓数日，被预测的那根 bar 根本不可交易；v13 的 24h 标签让训练、回测、模拟盘成为同一个策略
 - **Always re-derive factor rankings after a data fix**: on true 1h bars the IC ranking inverted — vol factors (std20, klen) lead at the 24h horizon, and a previously-dropped factor (klow) was #5. The old drop list was an artifact of corrupted aggregation
   数据修复后必须重排因子：真 1h 数据上 IC 排名彻底洗牌，波动率类因子领跑 24h 周期，旧剔除名单是污染数据的伪影
-- **Report DSR next to Sharpe**: a +32.6% backtest with DSR 0.11 is a hypothesis, not an edge. CPCV alone cannot control researcher degrees of freedom across 13 versions of iteration
-  Sharpe 旁边必须放 DSR：DSR 0.11 的 +32.6% 是一个待验证假设而非已证实的 edge；CPCV 无法控制 13 个版本迭代积累的研究者自由度
+- **Report DSR next to Sharpe**: a +32.6% backtest with DSR 0.11 is a hypothesis, not an edge, and this one failed in paper trading. CPCV alone cannot control researcher degrees of freedom across 13 versions of iteration
+  Sharpe 旁边必须放 DSR：DSR 0.11 的 +32.6% 是一个待验证假设而非已证实的 edge，它后来没过模拟盘这一关；CPCV 无法控制 13 个版本迭代积累的研究者自由度
 
 ### Two Self-Discovered Result-Invalidating Bugs | 两个自查发现的"推翻结果"级 bug
 
@@ -305,6 +331,9 @@ python data/async_feed.py
 ```
 
 ### 2. Run v13 Pipeline (Recommended) | 运行 v13 管线（推荐）
+
+Your numbers will differ from the backtest above: it used data up to March 2026, and step 1 downloads the most recent 6 months.
+你跑出来的数会跟上面的回测不一样：那次用的数据到 2026 年 3 月为止，而第 1 步下载的是最近 6 个月。
 
 ```bash
 # v13: 19 factors + 24h label + CPCV + banded-portfolio backtest comparison

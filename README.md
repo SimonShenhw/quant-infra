@@ -295,8 +295,12 @@ pip install -r requirements.txt
 # 从 Binance 归档批量下载6个月K线（88.6万行，约11秒）
 python data/archive_downloader.py
 
-# Or fetch via CCXT (works in geo-restricted regions)
-# 或通过 CCXT 获取（适用于网络受限地区）
+# Real funding rates, also from the Binance archive. Without them v13 trains with that factor at zero.
+# 真实资金费率，也来自 Binance 归档；不下的话，v13 训练时这个因子全是零
+python data/funding_archive_downloader.py
+
+# For the v5-v7 pipelines only: fetch klines via CCXT, works in geo-restricted regions
+# 只供 v5-v7 旧管线：通过 CCXT 获取K线（适用于网络受限地区）
 python data/async_feed.py
 ```
 

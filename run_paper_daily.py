@@ -174,7 +174,24 @@ def init_db(db_path: str) -> sqlite3.Connection:
     upsert instead of double-count (M-4).
     建库：schema 冻结（账本即九月 gate 的预注册证据），只允许加列式迁移；
     date 主键保证同日重跑 upsert 不重复记账（M-4）。"""
-    conn = sqlite3.connect(db_path)
+    return _init_schema(sqlite3.connect(db_path))
+
+
+def _dry_run_db(db_path: str) -> sqlite3.Connection:
+    """Copy the ledger into memory, so a dry run never changes the file.
+    把账本拷进内存，试跑不改磁盘上的文件。"""
+    conn = sqlite3.connect(":memory:")
+    path = Path(db_path).resolve()
+    if path.exists():
+        source = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+        try:
+            source.backup(conn)
+        finally:
+            source.close()
+    return _init_schema(conn)
+
+
+def _init_schema(conn: sqlite3.Connection) -> sqlite3.Connection:
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS daily_signals (
             date TEXT, long_asset TEXT, short_asset TEXT,
@@ -717,7 +734,7 @@ def main():
     print("=" * 60)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    conn = init_db(args.db)
+    conn = _dry_run_db(args.db) if args.dry_run else init_db(args.db)
     today = utc_today()
 
     run_errors: List[str] = []

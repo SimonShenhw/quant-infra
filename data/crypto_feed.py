@@ -51,8 +51,9 @@ def fetch_multi_asset(
     for name in exchanges_to_try:
         try:
             ex_cls = getattr(ccxt, name)
-            ex = ex_cls({"enableRateLimit": True, "timeout": 30000})
-            ex.load_markets()
+            candidate = ex_cls({"enableRateLimit": True, "timeout": 30000})
+            candidate.load_markets()
+            ex = candidate
             print(f"[CryptoFeed] Connected to {name}")
             break
         except Exception as e:
@@ -60,7 +61,7 @@ def fetch_multi_asset(
             continue
 
     if ex is None:
-        raise RuntimeError("All exchanges failed")
+        raise RuntimeError("All exchanges failed to connect. Check your network and retry.")
 
     result: Dict[str, List[MarketEvent]] = {}
 
@@ -101,6 +102,10 @@ def fetch_multi_asset(
         except Exception as e:
             print(f"  -> {sym}: error {e}")
             continue
+
+    if not result:
+        raise RuntimeError(f"Connected to {name}, but got no usable data for any symbol. "
+                           "Check the symbols and request at least 50 bars.")
 
     print(f"[CryptoFeed] Loaded {len(result)} assets, "
           f"{sum(len(v) for v in result.values())} total bars")

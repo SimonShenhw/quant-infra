@@ -19,14 +19,11 @@ incrementally (6-month initial pull, then backfill_2021.py extended it to
 2021+). One parquet per (symbol, month) makes the unit of work idempotent —
 reruns skip everything already on disk, so a crashed or interrupted
 download resumes for free, and extending the date range never re-downloads
-existing months. 404s are expected and tolerated silently: monthly archives
-only exist from each symbol's listing date (APT/ARB/OP/SUI listed 2022-23),
-so "missing month" is data reality, not an error.
+existing months. Only pre-listing and archive-wide latest-month 404s are expected.
 为什么用月度分区 parquet + 已存在即跳过：数据湖是增量生长的（先拉 6 个月，
 再由 backfill_2021.py 扩到 2021+）。以 (symbol, 月) 为工作单元天然幂等——
 重跑自动跳过磁盘上已有的部分，下载中断可零成本续传，扩窗也绝不重复下载。
-404 是预期内且静默容忍的：月度归档只从各币种上市日起存在（APT/ARB/OP/SUI
-2022-23 才上市），"缺月"是数据现实而非错误。
+只有上市前或最新月份所有币都返回 404 才属于预期情况。
 
 NOTE on timestamps: this module stores archive CSVs AS-IS (no unit fix).
 Binance Vision switched kline timestamps to microseconds in 2025-01
@@ -59,6 +56,11 @@ from typing import List, Optional, Tuple
 
 import aiohttp
 import polars as pl
+
+if __package__:
+    from .funding_archive_downloader import report_gaps
+else:
+    from funding_archive_downloader import report_gaps
 
 # ---------------------------------------------------------------------------
 # Configuration / 配置
@@ -113,6 +115,8 @@ async def download_and_convert(
     month: int,
     data_type: str,  # "aggTrades" or "klines"
     interval: str = "5m",
+    *,
+    outcomes=None,
 ) -> Tuple[str, int]:
     """
     Download one ZIP from Binance archive, extract CSV, convert to Parquet.
@@ -121,6 +125,13 @@ async def download_and_convert(
     从Binance归档下载一个ZIP文件，解压CSV，转换为Parquet。
     返回 (parquet路径, 行数)。
     """
+    def finish(rows, reason=None):
+        if outcomes is not None:
+            outcomes[year, month] = rows, reason
+        elif reason and reason != "HTTP 404":
+            print(f"    {url}: {reason}")
+        return (parquet_path if rows else ""), rows
+
     # output path / 输出路径
     part_dir: str = os.path.join(DATA_LAKE, symbol, str(year), f"{month:02d}")
     os.makedirs(part_dir, exist_ok=True)
@@ -135,35 +146,31 @@ async def download_and_convert(
     if os.path.exists(parquet_path):
         try:
             existing: pl.DataFrame = pl.read_parquet(parquet_path)
-            return parquet_path, existing.height
+            if existing.height:
+                return finish(existing.height)
         except Exception:
             pass  # corrupted, re-download / 文件损坏，重新下载
 
     async with sem:
         try:
             async with session.get(url, timeout=aiohttp.ClientTimeout(total=120)) as resp:
-                if resp.status == 404:
-                    # expected for months before a symbol's listing date
-                    # (e.g. APT/ARB/OP/SUI) — not an error, return empty
-                    # 币种上市前的月份必然 404（如 APT/ARB/OP/SUI）——非错误，返回空
-                    return "", 0
                 if resp.status != 200:
-                    return "", 0
+                    return finish(0, f"HTTP {resp.status}")
                 data: bytes = await resp.read()
+        except asyncio.TimeoutError:
+            return finish(0, "download timeout")
         except Exception as e:
-            print(f"    [DL ERROR] {url}: {e}")
-            return "", 0
+            return finish(0, f"download failed ({type(e).__name__}: {e})")
 
     # extract CSV from ZIP / 从ZIP中解压CSV
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             csv_names: List[str] = zf.namelist()
             if not csv_names:
-                return "", 0
+                return finish(0, "empty ZIP")
             csv_data: bytes = zf.read(csv_names[0])
     except Exception as e:
-        print(f"    [ZIP ERROR] {url}: {e}")
-        return "", 0
+        return finish(0, f"bad ZIP ({e})")
 
     # parse CSV with Polars (streaming for large files) / 用Polars解析CSV（大文件流式处理）
     try:
@@ -197,15 +204,20 @@ async def download_and_convert(
                 pl.col("count").cast(pl.Int64),
             ])
         else:
-            return "", 0
+            return finish(0, f"unknown data type: {data_type}")
 
+        if not df.height:
+            return finish(0, "parse failed: no data rows")
+    except Exception as e:
+        return finish(0, f"parse failed ({e})")
+
+    try:
         # write Parquet with snappy compression / 使用snappy压缩写入Parquet
         df.write_parquet(parquet_path, compression="snappy")
-        return parquet_path, df.height
+        return finish(df.height)
 
     except Exception as e:
-        print(f"    [PARSE ERROR] {url}: {e}")
-        return "", 0
+        return finish(0, f"could not write Parquet ({e})")
 
 
 # ---------------------------------------------------------------------------
@@ -217,6 +229,8 @@ async def download_archive(
     data_type: str = "klines",
     interval: str = "5m",
     months_back: int = 6,
+    *,
+    fail_on_gaps: bool = False,
 ) -> dict:
     """
     Download historical data for all symbols × months.
@@ -246,6 +260,7 @@ async def download_archive(
 
     sem: asyncio.Semaphore = asyncio.Semaphore(SEMAPHORE_LIMIT)
     results: dict = {s: 0 for s in symbols}
+    outcomes = {s: {} for s in symbols}
 
     async with aiohttp.ClientSession() as session:
         tasks = []
@@ -265,7 +280,8 @@ async def download_archive(
             batch = tasks[i:i + batch_size]
             coros = [
                 download_and_convert(
-                    session, sem, url, sym, yr, mo, data_type, interval
+                    session, sem, url, sym, yr, mo, data_type, interval,
+                    outcomes=outcomes[sym],
                 )
                 for sym, yr, mo, url in batch
             ]
@@ -273,7 +289,7 @@ async def download_archive(
 
             for (sym, yr, mo, url), result in zip(batch, batch_results):
                 if isinstance(result, Exception):
-                    print(f"  [FAIL] {sym}/{yr}-{mo:02d}: {result}")
+                    outcomes[sym][yr, mo] = 0, f"{type(result).__name__}: {result}"
                     continue
                 path, n_rows = result
                 if n_rows > 0:
@@ -290,6 +306,8 @@ async def download_archive(
         if results[sym] > 0:
             print(f"  {sym}: {results[sym]:,} rows")
 
+    if report_gaps(outcomes) and fail_on_gaps:
+        raise SystemExit(1)
     return results
 
 
@@ -306,7 +324,7 @@ async def main() -> None:
 
     # Download 5m klines for 6 months / 下载6个月的5分钟K线数据
     kline_results = await download_archive(
-        data_type="klines", interval="5m", months_back=6
+        data_type="klines", interval="5m", months_back=6, fail_on_gaps=True
     )
     total_klines = sum(kline_results.values())
     print(f"\n  Total kline rows: {total_klines:,}")

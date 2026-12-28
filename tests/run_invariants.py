@@ -17,7 +17,8 @@ refactors and only breaks when semantics break:
   T2  no-lookahead (noise after t must not change factors at <= t)
       -> the lookahead class; also the invariant that legitimizes causal
          missed-day backfill (slice [:i+1] == truncated recompute)
-  T3  checkpoint fingerprint (factor-list resolution + tamper detection)
+  T3  checkpoint fingerprint (skip if absent / 无权重时跳过)
+      factor-list resolution + tamper detection
       -> the v11.1 class: plausible inference on wrong weights / scrambled
          factor channels (M-2)
   T4  ledger conservation: basket/carry/combo bookkeeping vs analytic values
@@ -28,6 +29,12 @@ refactors and only breaks when semantics break:
       cannot reach t >= 2 in its declared window cannot enter the registry
       -> the September class: 60/90-day gates judged on SR < 1 strategies
          and could never have confirmed anything (FALSIFICATION §5)
+  T8  monthly gaps, CLI exit and cached rerun / 行情缺月、退出码与续传
+  T9  funding gaps and stored rows / 资金费率缺月与入库
+  T10 dry run reads an old ledger without migration / 试跑读取旧账本但不迁移
+  T11 dry run creates no ledger / 试跑不建库
+  T12 all exchanges offline / 交易所全部连接失败
+  T13 no usable bars after connecting / 已连接但没有可用行情
 
 All DB tests run on throwaway temp files — the live paper_daily.db is never
 touched. No pytest dependency; plain asserts; exit code 1 on any failure.
@@ -36,13 +43,20 @@ touched. No pytest dependency; plain asserts; exit code 1 on any failure.
 """
 from __future__ import annotations
 
+import asyncio
+import io
 import json
 import os
 import sqlite3
 import sys
 import tempfile
 import traceback
+import zipfile
+from contextlib import redirect_stdout
+from datetime import datetime
 from pathlib import Path
+from unittest import SkipTest
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 import polars as pl
@@ -145,7 +159,8 @@ def t3_checkpoint_fingerprint():
     静默错位会污染全部输入通道却照常出“像样”的信号。"""
     from run_paper_daily import _resolve_factor_names, load_checkpoint
     ckpt_path = BASE / "checkpoints" / "v13_production.pt"
-    assert ckpt_path.exists(), "v13_production.pt missing"
+    if not ckpt_path.exists():
+        raise SkipTest("checkpoints/v13_production.pt is missing")
     ckpt = load_checkpoint(ckpt_path, torch.device("cpu"))
     names = _resolve_factor_names(ckpt)
     assert len(names) == int(ckpt["n_factors"]), "factor count mismatch"
@@ -397,6 +412,191 @@ def t7_power_admission():
             vs.TRIALS_PATH = orig
 
 
+def _archive_bytes(csv):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("data.csv", csv)
+    return buf.getvalue()
+
+
+def t8_archive_gaps():
+    from data import archive_downloader as ad
+    good = _archive_bytes("1000,1,2,1,2,10,2000,20,3,4,5,0\n")
+    errors = {("AAA", "03"): 503, ("BBB", "03"): TimeoutError(),
+              ("AAA", "04"): b"bad zip", ("BBB", "04"): _archive_bytes("bad\n"),
+              ("AAA", "05"): 404}
+    requests = []
+
+    def get(url, timeout):
+        sym, month = url.split("/")[-3], url[-6:-4]
+        requests.append((sym, month))
+        value = errors.get((sym, month), 404 if month in ("01", "06") else good)
+        if isinstance(value, Exception):
+            raise value
+        response = MagicMock()
+        response.__aenter__.return_value = response
+        response.status = value if isinstance(value, int) else 200
+        response.read = AsyncMock(return_value=value)
+        return response
+
+    def run():
+        with redirect_stdout(io.StringIO()) as out:
+            try:
+                asyncio.run(ad.main())
+                code = 0
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue().lower()
+
+    with tempfile.TemporaryDirectory() as tmp, patch.object(ad, "DATA_LAKE", tmp), \
+            patch.object(ad, "TOP_20_SYMBOLS", ["AAA", "BBB"]), \
+            patch.object(ad, "datetime") as clock, \
+            patch.object(ad.aiohttp.ClientSession, "get", side_effect=get):
+        clock.now.return_value = datetime(2026, 7, 1)
+        code, log = run()
+        assert code == 1, log
+        for sym, month, reason in (("aaa", "03", "503"), ("bbb", "03", "timeout"),
+                                   ("aaa", "04", "zip"), ("bbb", "04", "parse"),
+                                   ("aaa", "05", "404")):
+            assert any(sym in line and f"2026-{month}" in line and reason in line
+                       for line in log.splitlines()), log
+        assert "rerun" in log and "train" in log
+        requests.clear()
+        errors.clear()
+        code, log = run()
+        assert code == 0 and "not listed yet: aaa from 2026-02, bbb from 2026-02" in log, log
+        assert "2026-06: 404 for every symbol" in log, log
+        assert ("AAA", "02") not in requests and ("AAA", "03") in requests
+        errors["AAA", "06"] = good
+        code, log = run()
+        assert code == 1 and "bbb" in log and "2026-06" in log, log
+        with redirect_stdout(io.StringIO()):
+            assert asyncio.run(ad.download_archive()) == {"AAA": 5, "BBB": 4}
+
+
+def t9_funding_gaps():
+    from data import funding_archive_downloader as fd
+    from urllib.error import HTTPError
+    months = [(2026, i) for i in range(6, 0, -1)]
+    good = _archive_bytes("calc_time,hours,rate\n1000,8,0.001\n")
+    errors = {"02": 503, "04": 404, "05": _archive_bytes("header\nbad\n2000,8,0.002\n")}
+
+    def open_url(url, timeout):
+        sym, month = url.split("/")[-2], url[-6:-4]
+        value = 404 if month in ("01", "06") or sym == "EMPTY" else errors.get(month, good)
+        if isinstance(value, int):
+            raise HTTPError(url, value, "test", {}, None)
+        return io.BytesIO(value)
+
+    with tempfile.TemporaryDirectory() as tmp, patch.object(fd, "DB_PATH", str(Path(tmp) / "f.db")), \
+            patch.object(fd, "SYMBOLS", ["AAA", "EMPTY"]), \
+            patch.object(fd, "generate_year_months", return_value=months), \
+            patch.object(fd.urllib.request, "urlopen", side_effect=open_url):
+        with redirect_stdout(io.StringIO()) as out:
+            result = fd.fetch_all()
+        assert result == {"AAA": 2, "EMPTY": 0}
+        log = out.getvalue().lower()
+        for sym, month, reason in (("aaa", "02", "503"), ("aaa", "04", "404"),
+                                   ("aaa", "05", "parse")):
+            assert any(sym in line and f"2026-{month}" in line and reason in line
+                       for line in log.splitlines()), log
+        assert "empty: no data for any month (http 404)" in log, log
+        try:
+            with redirect_stdout(io.StringIO()):
+                fd.fetch_all(fail_on_gaps=True)
+            raise AssertionError("gaps did not fail the run")
+        except SystemExit as exc:
+            assert exc.code == 1
+        assert "rerun" in log and "train" in log
+        errors.clear()
+        with patch.object(fd, "SYMBOLS", ["AAA"]), redirect_stdout(io.StringIO()) as out:
+            assert fd.fetch_all() == {"AAA": 4}
+        log = out.getvalue().lower()
+        assert "not listed yet: aaa from 2026-02" in log and "rerun" not in log, log
+        # Early in a month, last month's files are not out yet either.
+        # 月初几天，上个月的文件也还没发布。
+        errors["05"] = 404
+        with patch.object(fd, "SYMBOLS", ["AAA", "BBB"]), redirect_stdout(io.StringIO()) as out:
+            assert fd.fetch_all() == {"AAA": 3, "BBB": 3}
+        log = out.getvalue().lower()
+        assert "2026-05" in log and "rerun" not in log, log
+        with patch.object(fd, "generate_year_months", return_value=months[:1]), \
+                redirect_stdout(io.StringIO()) as out:
+            assert fd.fetch_all(1) == {"AAA": 0, "EMPTY": 0}
+        assert "rerun" not in out.getvalue().lower()
+        conn = sqlite3.connect(fd.DB_PATH)
+        rows = conn.execute("SELECT * FROM funding ORDER BY ts_ms").fetchall()
+        conn.close()
+        assert rows == [("AAA", 1000, 0.001), ("BBB", 1000, 0.001), ("AAA", 2000, 0.002)]
+
+
+def _dry_run(db):
+    import run_paper_daily as paper
+    bars = {s.replace("/", ""): [(i * 3600000, 1, 2, 1, 2, i + 1) for i in range(100)]
+            for s in paper.SYMBOLS}
+    funding = {s: torch.full((100,), 0.001) for s in bars}
+    ckpt = dict(seq_len=10, n_factors=1, factor_names=["volume_zscore"],
+                label_horizon=24, val_corr=0.0)
+    with patch.object(sys, "argv", ["paper", "--dry-run", "--db", str(db)]), \
+            patch.object(paper, "utc_today", return_value="2026-01-02"), \
+            patch.object(paper, "fetch_bars", return_value=bars), \
+            patch.object(paper, "fetch_funding", return_value=funding), \
+            patch.object(paper, "load_checkpoint", return_value=ckpt), \
+            patch.object(paper, "build_model", return_value=lambda x: torch.arange(len(bars))[None]), \
+            patch.object(paper, "load_o2_sleeve", return_value=None), \
+            patch.object(torch.cuda, "is_available", return_value=False), \
+            redirect_stdout(io.StringIO()) as out:
+        paper.main()
+    assert "[DONE]" in out.getvalue() and "[model] LONG" in out.getvalue()
+    return out.getvalue()
+
+
+def t10_dry_run_existing():
+    with tempfile.TemporaryDirectory() as tmp:
+        db = Path(tmp) / "old #1.db"
+        conn = sqlite3.connect(db)
+        conn.execute("CREATE TABLE daily_signals (date TEXT)")
+        conn.execute("INSERT INTO daily_signals VALUES ('2026-01-01')")
+        conn.commit()
+        conn.close()
+        before = db.read_bytes()
+        assert "last record is 2026-01-01" in _dry_run(db)
+        assert db.read_bytes() == before, "dry run changed the ledger"
+        assert list(db.parent.iterdir()) == [db], "dry run left extra files"
+
+
+def t11_dry_run_missing():
+    with tempfile.TemporaryDirectory() as tmp:
+        db = Path(tmp) / "new.db"
+        assert "absent (first run)" in _dry_run(db)
+        assert not list(db.parent.iterdir()), "dry run created files"
+
+
+def t12_exchanges_offline():
+    from data import crypto_feed as feed
+    ex = MagicMock(markets=None)
+    ex.load_markets.side_effect = TimeoutError()
+    with patch.multiple(feed.ccxt, create=True, okx=lambda _: ex, bybit=lambda _: ex,
+                        gate=lambda _: ex, mexc=lambda _: ex), redirect_stdout(io.StringIO()):
+        try:
+            feed.fetch_multi_asset(["BTC/USDT"])
+            raise AssertionError("all connections failed silently")
+        except RuntimeError as e:
+            assert "exchange" in str(e).lower() and ex.load_markets.call_count == 4
+
+
+def t13_no_bars():
+    from data import crypto_feed as feed
+    ex = MagicMock(markets={"BTC/USDT": {}})
+    ex.fetch_ohlcv.side_effect = TimeoutError()
+    with patch.object(feed.ccxt, "okx", return_value=ex), redirect_stdout(io.StringIO()):
+        try:
+            feed.fetch_multi_asset(["BTC/USDT", "ETH/USDT"])
+            raise AssertionError("returned an empty feed")
+        except RuntimeError as e:
+            assert "data" in str(e).lower() and ex.fetch_ohlcv.called
+
+
 def main():
     """Run every invariant even after a failure (one broken invariant must
     not mask another), print the x/N tally, exit nonzero on any failure.
@@ -404,17 +604,23 @@ def main():
     tests = [t1_timestamp_golden, t2_no_lookahead,
              t3_checkpoint_fingerprint, t4_ledger_conservation,
              t5_continuous_book_conservation, t6_orchestration_upsert_and_chain,
-             t7_power_admission]
-    failed = 0
+             t7_power_admission, t8_archive_gaps, t9_funding_gaps,
+             t10_dry_run_existing, t11_dry_run_missing, t12_exchanges_offline,
+             t13_no_bars]
+    failed = skipped = 0
     for fn in tests:
         try:
             fn()
             print(f"  PASS  {fn.__name__}")
+        except SkipTest as e:
+            skipped += 1
+            print(f"  SKIP  {fn.__name__}: {e}")
         except Exception:
             failed += 1
             print(f"  FAIL  {fn.__name__}")
             traceback.print_exc()
-    print(f"\n{len(tests) - failed}/{len(tests)} invariants hold")
+    print(f"\n{len(tests) - failed - skipped}/{len(tests)} invariants hold, "
+          f"{skipped} skipped, {failed} failed")
     sys.exit(1 if failed else 0)
 
 

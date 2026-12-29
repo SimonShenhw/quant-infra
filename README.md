@@ -14,9 +14,9 @@ Event-driven quantitative backtesting engine with deep learning signal generatio
 
 ## What This Is | 项目简介
 
-A complete quantitative trading infrastructure covering the full pipeline: **data ingestion -> feature engineering -> model training -> signal generation -> order execution -> portfolio management -> performance analysis**. Designed around a central EventBus architecture with pluggable components.
+A complete quantitative trading infrastructure covering the full pipeline: **data ingestion -> feature engineering -> model training -> signal generation -> order execution -> portfolio management -> performance analysis**. The demo engine (`main.py`) runs on a central EventBus with pluggable components; the v13 backtest uses its own, simpler loop that splits equity 50/50 between longs and shorts.
 
-完整的量化交易基础设施，覆盖全链路：**数据采集 → 因子工程 → 模型训练 → 信号生成 → 订单执行 → 组合管理 → 绩效分析**。以中央事件总线（EventBus）为核心架构，所有组件可插拔替换。
+完整的量化交易基础设施，覆盖全链路：**数据采集 → 因子工程 → 模型训练 → 信号生成 → 订单执行 → 组合管理 → 绩效分析**。演示引擎（`main.py`）以中央事件总线（EventBus）为核心，组件可插拔替换；v13 回测走自己的一套更简单的循环，多空各占一半权益。
 
 The project was developed iteratively across 13 versions (v1–v13), each addressing critical flaws discovered in the previous version — from data leakage bugs to unrealistic execution assumptions to cross-validation methodology, including two self-discovered result-invalidating bugs documented below (paper trading on random weights; a ms→µs timestamp switch that silently corrupted bar aggregation). The final version, v13, trained on true 1h bars with a 24h horizon-aligned label, validated via 15-split CPCV (all 15 folds positive, OOS rank IC 0.064), and traded the weak signal through a banded top-K portfolio (Novy-Marx–Velikov buy/hold bands). The backtest made +32.6% (Sharpe 0.81) under the TWAP adverse-selection cost model, and +18.2% (Sharpe 0.53) under a flat 8bps/side cost in an independent second engine. Its Deflated Sharpe Ratio was only 0.11, so the result could not be separated from multiple-testing luck. Paper trading was the deciding test, and v13 did not pass it.
 
@@ -31,12 +31,12 @@ The project was developed iteratively across 13 versions (v1–v13), each addres
 │              Data Layer 数据层 (data/)                        │
 │  Binance Archive Downloader ──→ Parquet Data Lake            │
 │  CCXT Multi-Exchange Feed   ──→ SQLite Cache                 │
-│  WebSocket Daemon           ──→ Avro/Parquet Stream          │
+│  WebSocket Daemon           ──→ Parquet files               │
 └──────────────────────┬──────────────────────────────────────┘
                        │
 ┌──────────────────────▼──────────────────────────────────────┐
 │              Factor Layer 因子层 (factors/)                   │
-│  Plugin Factor Library (10 hot-loadable .py files)           │
+│  13 plugin files register 21 factors. v13 uses 19.          │
 │  FactorRegistry: auto-discover + @register_factor            │
 │  Causal rolling z-score normalization (no look-ahead)        │
 └──────────────────────┬──────────────────────────────────────┘
@@ -52,14 +52,14 @@ The project was developed iteratively across 13 versions (v1–v13), each addres
 ┌──────────────────────▼──────────────────────────────────────┐
 │              Engine Layer 引擎层 (engine/)                    │
 │  CPCV: Combinatorial Purged Cross-Validation (15 splits)     │
-│  EventBus (pub/sub, 7 event types)                           │
-│  Adverse Selection Simulator + TWAP Executor                 │
-│  Kelly Criterion Sizing + Drawdown Circuit Breaker           │
+│  Demo: EventBus (6 event types) + Kelly sizing              │
+│        (drawdown breaker not wired in yet)                  │
+│  v13: 50/50 long/short, TWAP + adverse selection            │
 └──────────────────────┬──────────────────────────────────────┘
                        │
 ┌──────────────────────▼──────────────────────────────────────┐
 │         Paper Trading 模拟盘 (paper_trading/)                │
-│  Live WebSocket → Model Inference → Simulated Execution      │
+│  Daily: CCXT → Model Inference → Simulated Execution        │
 │  SQLite Logger (signals / fills / equity snapshots)           │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -73,13 +73,13 @@ The project was developed iteratively across 13 versions (v1–v13), each addres
 | Module 模块 | Description 描述 |
 |--------|-------------|
 | `cpcv.py` | Combinatorial Purged Cross-Validation with purge + embargo / 组合净化交叉验证，含净化+隔离 |
-| `events.py` | Typed EventBus with 7 event types / 类型化事件总线，7 种事件类型 |
+| `events.py` | Typed EventBus with 6 event types / 类型化事件总线，6 种事件类型 |
 | `order_book.py` | LOB matching, adaptive cost model (A-share / Crypto) / 限价指令簿撮合，自适应成本模型 |
 | `adverse_selection.py` | Micro-execution: 80% favorable reject, 100% adverse fill / 逆向选择模拟器 |
 | `twap_executor.py` | TWAP split-order execution / TWAP 拆单执行器 |
-| `execution.py` | Kelly Criterion dynamic position sizing / Kelly 公式动态仓位管理 |
-| `portfolio.py` | Position tracking, equity curve, Sharpe/Calmar/MaxDD / 持仓跟踪、权益曲线 |
-| `risk.py` | Max drawdown circuit breaker / 最大回撤熔断器 |
+| `execution.py` | Kelly sizing in the demo / 演示引擎的 Kelly 仓位管理 |
+| `portfolio.py` | Position tracking, equity curve, Sharpe/MaxDD / 持仓跟踪、权益曲线、夏普和最大回撤 |
+| `risk.py` | Max drawdown circuit breaker, not wired into the demo's order flow yet / 最大回撤熔断器，还没接进演示引擎的下单流程 |
 
 ### Factors 因子库 (`factors/`)
 
@@ -95,7 +95,7 @@ The project was developed iteratively across 13 versions (v1–v13), each addres
 | `volume_zscore.py` | Volume z-score / 成交量 z-score |
 | `trade_imbalance.py` | Trade-based order imbalance (OBI) / 基于成交的订单不平衡度 |
 | `price_impact.py` | Amihud illiquidity ratio / Amihud 非流动性比率 |
-| `funding_rate.py` | Funding rate proxy (direction × volume) / 资金费率代理 |
+| `funding_rate.py` | Funding rate with an optional OHLCV proxy. v13 uses real rates or zeros. / 资金费率，可用量价代理。v13 用真实费率，缺失补零 |
 | `btc_dominance.py` | Relative strength vs own mean / 相对自身均值的强弱 |
 | `volume_momentum.py` | Short/long volume acceleration / 短期/长期成交量加速度 |
 | `qlib_pack.py` | **8 Qlib-inspired factors**: kmid, klen, kup, klow, roc10, corr_pv, std20, max20_ratio |
@@ -108,7 +108,7 @@ The project was developed iteratively across 13 versions (v1–v13), each addres
 | `cross_asset_attention.py` | GRU temporal + cross-asset self-attention / GRU 时序 + 跨资产自注意力 |
 | `transformer.py` | Encoder-Decoder Transformer (3 presets, CUDA) / 编解码 Transformer |
 | `cross_sectional.py` | 4D `[B, A, T, F]` + ListMLE ranking loss / 4D 横截面 + 排序损失 |
-| `features.py` | Feature pipeline (delegates to factor registry) / 因子管线 |
+| `features.py` | `build_factor_tensor` uses 10 fixed features. v13 calls `FactorRegistry` directly. / `build_factor_tensor` 固定用 10 列，v13 直接调用 `FactorRegistry` |
 | `obi_features.py` | Order Book Imbalance features / 订单簿不平衡度因子 |
 
 ### Data 数据 (`data/`)
@@ -118,7 +118,7 @@ The project was developed iteratively across 13 versions (v1–v13), each addres
 | `archive_downloader.py` | Bulk download `data.binance.vision` → Parquet / Binance 归档批量下载 |
 | `async_feed.py` | CCXT concurrent feed → SQLite / CCXT 并发拉取 |
 | `ws_daemon.py` | WebSocket daemon + heartbeat + exp backoff / WebSocket 守护进程 |
-| `avro_writer.py` | Avro streaming serialization for real-time data / Avro 实时流序列化 |
+| `avro_writer.py` | Standalone Avro writer. The WebSocket daemon writes Parquet. / 独立的 Avro 写入器，WebSocket 守护进程只写 Parquet |
 | `lake_loader.py` | Parquet data lake reader / 数据湖加载器 |
 
 ### Config 配置 (`config/`)
@@ -134,7 +134,7 @@ The project was developed iteratively across 13 versions (v1–v13), each addres
 |--------|-------------|
 | `engine.py` | Live bar ingestion → inference → simulated execution / 实时K线 → 推理 → 模拟执行 |
 | `logger.py` | SQLite logger: signals, fills, equity snapshots / SQLite 日志 |
-| `realtime_feed.py` | **Binance WebSocket** kline feed (replaces 6s REST) / WebSocket 实时K线 |
+| `realtime_feed.py` | Legacy Binance WebSocket feed. Both paper trading scripts fetch bars via CCXT. / 旧版币安 WebSocket 行情，两个模拟盘脚本都用 CCXT 拉取 K 线 |
 
 ### Tools 分析工具 (`tools/`)
 
@@ -174,7 +174,7 @@ The project was developed iteratively across 13 versions (v1–v13), each addres
 | **v3** | Directional Focal Loss + OBI features / 方向性 Focal 损失 | MSE can't predict direction / MSE 无法预测方向 |
 | **v4** | Multi-asset 4D tensors + ListMLE ranking / 多资产 ListMLE | Ranking > absolute return prediction / 排序优于绝对收益预测 |
 | **v5** | Adverse selection execution / 逆向选择撮合 | v4 Sharpe 1.38 was "fill illusion" / v4 高夏普是"成交幻觉" |
-| **v6** | 1h + TWAP + 48h hold lock + 5% filter / 低频+TWAP+持仓锁 | v5 lost 48% to friction / v5 被摩擦吃掉 48% |
+| **v6** | 1h + TWAP + 6h minimum hold + 5% filter / 1h+TWAP+至少持仓 6 小时+5% 筛选 | v5 lost 48% to friction / v5 被摩擦吃掉 48% |
 | **v7** | Walk-Forward + GRU cross-asset attention / WFO+GRU跨资产注意力 | Static split leaks info / 静态划分泄露信息 |
 | **v8** | 1M+ bars, 60-fold WFO / 百万数据60折WFO | 720 bars not significant / 720条无统计意义 |
 | **v9** | Reversal diagnosis / 反转诊断 | Proved model > pure factors / 证明模型优于纯因子 |
@@ -268,22 +268,22 @@ Binance Vision 自 2025-01 起将 K 线时间戳改为**微秒**，按毫秒分�
 
 **Case 1 — v11.1: Paper Trading Was Running Random Weights | 模拟盘跑的是随机权重**
 
-After 12 days of paper trading (Mar 30 – Apr 24), reviewing accumulated data revealed:
+Reviewing the 12 daily returns logged between Mar 30 and Apr 24 showed:
 - Win rate: **41.7%** (5W / 7L) — close to random baseline
 - Cumulative return: -0.74%
-- Sharpe: -0.15
+- Sharpe: -0.15 as first reported (annualization not stated), -0.10 annualized in the later `REVIEW_2026-06-10.md`
 - Day-to-day volatility: 2.84% (way too high for market-neutral)
 
 Root cause: `run_paper_daily.py` initialized the model with **random weights** at every run instead of loading the trained checkpoint. The model was effectively a random number generator — explaining why results matched random chance.
 
-12天模拟盘数据的 review 揭露：胜率 41.7% 接近随机基准，累计 -0.74%，夏普 -0.15。
+3 月 30 日至 4 月 24 日共 12 条模拟盘收益记录，胜率 41.7% 接近随机基准，累计 -0.74%。原报夏普 -0.15（未注明是否年化），`REVIEW_2026-06-10.md` 报同一样本的年化夏普 -0.10。
 根因：`run_paper_daily.py` 每次初始化随机权重而非加载训练好的checkpoint，模型实质上是随机数生成器，所以结果等同于随机选择。
 
 **Fix in v11.1 / 修复方案**:
 - `run_v11_final.py` now trains a final production model on all data and saves checkpoint to `checkpoints/v11_production.pt`
-- `run_paper_daily.py` now loads that checkpoint at inference time
+- `run_paper_daily.py` loaded that checkpoint in v11.1 / v11.1 当时加载这份权重
 - Old `paper_daily.db` archived as `paper_daily_random_weights_backup.db`
-- Need to retrain (run_v11_final.py once) before next paper trading session
+- v11.1 required one training run with `run_v11_final.py` before paper trading could resume / v11.1 当时需先跑一次 `run_v11_final.py` 重训
 
 ---
 
@@ -325,9 +325,13 @@ python data/archive_downloader.py
 # 真实资金费率，也来自 Binance 归档；不下的话，v13 训练时这个因子全是零
 python data/funding_archive_downloader.py
 
-# For the v5-v7 pipelines only: fetch klines via CCXT, works in geo-restricted regions
-# 只供 v5-v7 旧管线：通过 CCXT 获取K线（适用于网络受限地区）
+# v5: fetch 5m bars via CCXT (requires access to OKX)
+# v5：通过 CCXT 拉取 5m K 线（需能访问 OKX）
 python data/async_feed.py
+
+# v6/v7: fetch at least 500 hourly bars per symbol via OKX
+# v6/v7：从 OKX 拉取 1h K 线，每币至少 500 根
+python -c "from data.async_feed import fetch_all_symbols as fetch; fetch(timeframe='1h', days_back=30)"
 ```
 
 ### 2. Run v13 Pipeline (Recommended) | 运行 v13 管线（推荐）
@@ -346,13 +350,18 @@ python run_v13_final.py
 
 ```bash
 # Run once per day (~1 min): fetch CLOSED bars (multi-exchange, all-20-or-die)
-# → real funding → inference → banded basket update → reconcile → SQLite.
-# Self-heals gaps: missed days are backfilled at the daily mark (signals
-# recomputed causally; basket positions stay frozen). Same-day reruns upsert.
-# 每日一次（约1分钟）：已收盘K线（跨所补抓，20币强制全齐）→ 真实funding →
-# 推理 → banding篮子更新 → 对账入库。断档自愈：缺失日自动补课（信号因果
-# 回算；篮子持仓冻结）。同日重跑 upsert 不重复记账。
-# Auto-selects the v13 checkpoint / 自动选v13
+# → funding → inference → banded basket update → reconcile → SQLite.
+# Missing rates trigger a warning and default to zero. If all are missing,
+# the run can save some ledgers and exit with code 1.
+# The script tries to backfill the 28 most recent missed days. It skips a day
+# if any symbol lacks enough history for the 23:00 UTC mark.
+# It recomputes signals with positions frozen. Same-day reruns update existing records.
+# 每日一次（约1分钟）：已收盘K线（跨所补抓，20币强制全齐）→ 资金费率 →
+# 推理 → banding 篮子更新 → 对账入库。费率缺失会告警并补零，全缺时可能只写入部分账本，退出码为 1。
+# 最多尝试补最近 28 个漏跑日，任一币在 23:00 UTC 记账点历史不足就跳过当天。
+# 补记时回算信号、冻结持仓，同日重跑 upsert 不重复记账。
+# Defaults to v13 if present, otherwise v12. Use --ckpt v11 for v11.
+# 默认先找 v13 权重，找不到就找 v12。用 v11 需加 --ckpt v11。
 python run_paper_daily.py
 # Test without writing / 测试不写库
 python run_paper_daily.py --dry-run
@@ -365,7 +374,7 @@ python tools/paper_live_ic.py
 
 ```bash
 python run_v8_bigdata.py       # WFO with bug fixes / 修复后的WFO
-python run_v6_lowfreq.py       # Low-freq TWAP / 低频TWAP
+python run_v6_lowfreq.py       # TWAP, 6h minimum hold / TWAP，至少持仓 6 小时
 python hyperparam_search.py    # Grid search / 网格搜索
 python main.py                 # Single-asset synthetic / 单资产合成数据
 ```
@@ -380,10 +389,10 @@ quant-infra/
 │   ├── schema.py                  # 8 typed dataclasses / 8个类型化配置类
 │   └── __init__.py                # YAML loader / YAML加载器
 ├── configs/
-│   └── v10_cpcv.yaml              # Default CPCV config / 默认CPCV配置
+│   └── v10_cpcv.yaml              # Example CPCV config / CPCV 示例配置
 ├── engine/                        # Backtest core / 回测核心
 │   ├── cpcv.py                    # Combinatorial Purged CV / 组合净化交叉验证
-│   ├── events.py                  # EventBus + 7 events / 事件总线
+│   ├── events.py                  # EventBus + 6 event types / 事件总线，6 种事件
 │   ├── order_book.py              # LOB matching / 撮合引擎
 │   ├── adverse_selection.py       # Adverse selection / 逆向选择
 │   ├── twap_executor.py           # TWAP execution / TWAP执行
@@ -402,14 +411,16 @@ quant-infra/
 │   ├── volume_zscore.py           # Volume z-score
 │   ├── trade_imbalance.py         # Trade imbalance (OBI)
 │   ├── price_impact.py            # Amihud illiquidity
-│   ├── funding_rate.py            # Funding rate proxy / 资金费率代理
+│   ├── funding_rate.py            # Funding rate or OHLCV proxy / 资金费率或量价代理
 │   ├── btc_dominance.py           # Relative strength / 相对强弱
-│   └── volume_momentum.py         # Volume acceleration / 量能加速
+│   ├── volume_momentum.py         # Volume acceleration / 量能加速
+│   ├── qlib_pack.py               # 8 Qlib-inspired factors / 8 个 Qlib 风格因子
+│   └── multi_timeframe.py         # Multi-timeframe wrapper / 多周期封装
 ├── model/                         # PyTorch models / 模型
 │   ├── cross_asset_attention.py   # GRU + cross-asset attention
 │   ├── transformer.py             # Encoder-Decoder Transformer
 │   ├── cross_sectional.py         # 4D CrossSectional + ListMLE
-│   ├── features.py                # Feature pipeline / 因子管线
+│   ├── features.py                # Feature helpers and legacy 10-feature pipeline / 因子函数和旧版 10 列管线
 │   ├── obi_features.py            # OBI features
 │   └── strategy.py                # Signal generation / 信号生成
 ├── paper_trading/                 # Paper trading / 模拟盘
@@ -426,14 +437,14 @@ quant-infra/
 │   ├── factor_analyzer.py         # Alphalens-style IC (true 1h) / 因子IC分析
 │   ├── validation_stats.py        # PSR + Deflated Sharpe / 统计验证
 │   ├── paper_live_ic.py           # Live rank IC from paper logs / 实时IC
-│   ├── crosscheck_v13_engines.py  # Second-engine cost cross-check / 引擎交叉验证
-│   └── recompute_backtest.py      # Recompute from fold ckpts / 复算工具
+│   ├── crosscheck_v13_engines.py  # v13 backtest cross-check / v13 双引擎交叉核算
+│   └── recompute_backtest.py      # Recompute from fold ckpts (v12 inputs only) / 从分折权重复算，只适用 v12
 ├── run_v13_final.py               # v13: 24h label + banded portfolio / v13主管线
 ├── run_v12_final.py               # v12 cost-aware training / v12管线
-├── run_v11_final.py               # v11 CPCV (13 factors, d128, 18m) / v11管线
+├── run_v11_final.py               # v11.1 CPCV: 17 factors, d128, local data / v11.1 用 17 个因子，窗口随本地数据而定
 ├── run_v10_cpcv.py                # v10 CPCV pipeline / v10管线
-├── run_paper.py                   # Paper trading entry / 模拟盘入口
-├── run_paper_daily.py             # Daily paper trading + gap backfill / 每日模拟盘（断档自愈）
+├── run_paper.py                   # Legacy demo: random weights, 5 rounds / 旧演示：随机权重，只跑 5 轮
+├── run_paper_daily.py             # Daily paper trading, up to 28 days of backfill / 每日模拟盘，最多补 28 天
 ├── run_v8_bigdata.py              # v8 WFO (bug-fixed) / v8 WFO（已修复）
 ├── run_v6_lowfreq.py              # v6 low-freq / v6低频
 ├── run_v7_wfo.py                  # v7 WFO
